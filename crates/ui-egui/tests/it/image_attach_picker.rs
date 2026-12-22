@@ -11,10 +11,19 @@ use cadcraft_engine::doc::{EntityKind, Raster};
 use cadcraft_ui_egui::{CadApp, Services, menus};
 use serde_json::json;
 
-/// An app whose image picker counts its calls and answers `answer`; any file decodes to 4 x 2
-/// pixels.
+/// The app's own image decoder: it is set once for all the tests of this program.
+fn decoder() {
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+}
+
+/// A PNG file of 4 x 2 pixels.
+fn png() -> Vec<u8> {
+    cadcraft_io::raster::encode_png(&Raster::new(4, 2, vec![255; 32]).unwrap()).unwrap()
+}
+
+/// An app whose image picker counts its calls and answers `answer`.
 fn app(answer: Option<String>) -> (CadApp, Rc<Cell<u32>>) {
-    set_image_decoder(|_| Raster::new(4, 2, vec![255; 32]).ok_or_else(|| "bad test raster".to_string()));
+    decoder();
     let picks = Rc::new(Cell::new(0));
     let counted = picks.clone();
     let services = Services {
@@ -33,11 +42,11 @@ fn app(answer: Option<String>) -> (CadApp, Rc<Cell<u32>>) {
 #[test]
 fn a_deferred_image_picker_starts_the_command_when_it_answers() {
     type Done = Box<dyn FnOnce(Option<String>) + Send>;
-    set_image_decoder(|_| Raster::new(4, 2, vec![255; 32]).ok_or_else(|| "bad test raster".to_string()));
+    decoder();
     let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-sheet-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("photo.png");
-    std::fs::write(&file, b"pixels").unwrap();
+    std::fs::write(&file, png()).unwrap();
     let asked: Rc<std::cell::RefCell<Vec<cadcraft_ui_egui::Pick>>> = Rc::default();
     let answer: Rc<std::cell::RefCell<Option<Done>>> = Rc::default();
     let (log, slot) = (asked.clone(), answer.clone());
@@ -77,7 +86,7 @@ fn the_menu_picks_the_file_and_the_command_line_places_it() {
     let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-picker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("photo.png");
-    std::fs::write(&file, b"pixels").unwrap();
+    std::fs::write(&file, png()).unwrap();
     let (mut app, picks) = app(Some(file.to_string_lossy().into_owned()));
 
     menus::activate(&mut app, "imageattach");
