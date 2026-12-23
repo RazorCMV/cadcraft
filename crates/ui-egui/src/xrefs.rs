@@ -65,6 +65,29 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     }
 }
 
+/// Whether `path` names an image file IMAGEATTACH reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_image_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| cadcraft_engine::cmd::is_image_ext(&e.to_string_lossy().to_ascii_lowercase()))
+}
+
+/// Attach an image file dropped on the drawing: IMAGEATTACH's prompts for its place, as after its
+/// file picker. The command places one image, so the `more` others dropped with it are left out
+/// and the status line says so.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn attach_dropped(app: &mut CadApp, path: &std::path::Path, more: usize) {
+    let path = relative_to_host(app, &path.to_string_lossy());
+    // The name as literal text, as for XATTACH above (CWE-74).
+    let started = app.session.start("imageattach").and_then(|()| app.session.input(cadcraft_engine::Input::Text(path)));
+    match started {
+        Err(e) => app.set_status(e.to_string()),
+        Ok(_) if more > 0 => {
+            app.set_status(crate::tf!("One image is attached at a time; not attached: {count}. Drop them again one by one.", count = more))
+        }
+        Ok(_) => {}
+    }
+}
+
 /// Show the palette. The first time it docks below Properties in the right dock; after that it
 /// comes back where it was.
 fn open_palette(app: &mut CadApp) -> Result<Value, String> {

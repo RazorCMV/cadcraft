@@ -1414,11 +1414,18 @@ impl CadApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-            for file in dropped {
-                let path = file.path();
-                if !path.as_os_str().is_empty() {
-                    self.open_path(path);
-                }
+            // Images dropped on a drawing are attached to it; every other file opens.
+            let on_drawing = !self.session.docs.is_empty() && !self.ui.start_tab;
+            let (images, files): (Vec<_>, Vec<_>) = dropped
+                .iter()
+                .map(|file| file.path())
+                .filter(|path| !path.as_os_str().is_empty())
+                .partition(|path| on_drawing && xrefs::is_image_file(path));
+            if let Some((first, rest)) = images.split_first() {
+                xrefs::attach_dropped(self, first, rest.len());
+            }
+            for path in files {
+                self.open_path(path);
             }
         }
         if !self.synthetic.is_empty() {

@@ -142,3 +142,63 @@ fn without_a_picker_the_command_line_asks_for_the_file() {
     assert!(prompt.contains("Enter image file name"), "{prompt}");
     app.session.cancel();
 }
+
+/// A file as the window system hands it over when it is dropped on the window.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Run `app` for one frame with `paths` dropped on its window.
+fn drop_files(app: &mut CadApp, paths: &[&std::path::Path]) {
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let dropped_files = paths.iter().map(|p| std::sync::Arc::new(Dropped(p.to_path_buf())) as egui::DroppedFileHandle).collect();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+        dropped_files,
+        ..egui::RawInput::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        app.logic(&ui.ctx().clone());
+        app.ui(ui);
+    });
+    // Nothing is painted here.
+    output.textures_delta.clear();
+}
+
+#[test]
+fn an_image_dropped_on_a_drawing_is_attached_where_it_is_placed() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("site.PNG"), dir.join("plan.png"));
+    for file in [&first, &second] {
+        std::fs::write(file, png()).unwrap();
+    }
+    let (mut app, picks) = app(None);
+
+    // A command left waiting gives way, as it does to a command chosen from a menu.
+    app.start("line");
+    drop_files(&mut app, &[&first, &second]);
+    let prompt = app.session.prompt_text();
+    assert!(prompt.contains("Specify insertion point"), "{prompt}");
+    assert!(app.status.is_some(), "the second image is reported as not attached");
+    for answer in ["2,3", "8", "0"] {
+        app.cmdline(answer);
+    }
+    assert_eq!((images(&app), app.session.docs.len(), picks.get()), (1, 1, 0), "one image, no new drawing, no picker");
+
+    // A damaged file is reported and leaves the drawing as it was.
+    std::fs::write(&second, b"not an image").unwrap();
+    drop_files(&mut app, &[&second]);
+    app.session.cancel();
+    assert_eq!(images(&app), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
