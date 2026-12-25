@@ -4,13 +4,13 @@
 //! cached value (the tab the file was saved on) cannot say for a title block drawn on many sheets.
 //! Everything else keeps showing its cached text.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
 
 use crate::foreign::{Foreign, ForeignExtra, ForeignKey, ForeignObject, is_handle_group};
-use crate::{Handle, RawTag};
+use crate::{Entity, EntityKind, Handle, RawTag};
 
 /// The longest field code read (a field's code is one string of a few hundred characters).
 pub const MAX_CODE: usize = 64 * 1024;
@@ -433,6 +433,66 @@ pub struct TextField {
     pub loaded: Option<String>,
 }
 
+impl TextField {
+    /// Whether the field reads differently by the tab it is drawn on.
+    fn follows_the_tab(&self) -> bool {
+        self.text_on("Model").is_some()
+    }
+}
+
+/// The CTAB fields of the objects an xref brought into the drawing (#4753), by the handles those
+/// objects have here. The field objects themselves stay in the xref's file, so nothing of them is
+/// saved with this drawing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct XrefFields {
+    texts: HashMap<Handle, TextField>,
+    /// By block reference, then by tag (upper case) and place among its attributes with that tag.
+    attribs: HashMap<Handle, BTreeMap<(String, usize), TextField>>,
+}
+
+impl XrefFields {
+    /// Whether no xref brought a CTAB field.
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty() && self.attribs.is_empty()
+    }
+
+    /// Takes in the CTAB fields of `e`, an object of the drawing `src` belongs to, for its copy
+    /// `copy`. Other fields keep their cached text everywhere, so they are not kept.
+    pub fn adopt(&mut self, src: &Foreign, e: &Entity, copy: Handle) {
+        if let Some(f) = src.text_field(e.handle).filter(TextField::follows_the_tab) {
+            self.texts.insert(copy, f);
+        }
+        let EntityKind::Insert(ins) = &e.kind else { return };
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut fields = BTreeMap::new();
+        for a in &ins.attribs {
+            let tag = a.tag.trim().to_ascii_uppercase();
+            let n = seen.entry(tag.clone()).or_insert(0);
+            if let Some(f) = src.attrib_field(e.handle, &tag, *n).filter(TextField::follows_the_tab) {
+                fields.insert((tag, *n), f);
+            }
+            *n += 1;
+        }
+        if !fields.is_empty() {
+            self.attribs.insert(copy, fields);
+        }
+    }
+
+    /// Adds the fields of `other`.
+    pub fn extend(&mut self, other: XrefFields) {
+        self.texts.extend(other.texts);
+        self.attribs.extend(other.attribs);
+    }
+
+    /// Forgets the fields of the objects `gone`.
+    pub fn forget(&mut self, gone: impl IntoIterator<Item = Handle>) {
+        for h in gone {
+            self.texts.remove(&h);
+            self.attribs.remove(&h);
+        }
+    }
+}
+
 impl Foreign {
     /// The object with handle `h`: through the handle index (a lookup for each text of a drawing
     /// must not scan the objects), which is rebuilt once when the objects changed since.
@@ -476,8 +536,11 @@ impl Foreign {
     }
 
     /// The field of the text entity `entity`, if its extension dictionary holds one
-    /// (`ACAD_FIELD` -> `TEXT` -> a `FIELD` object).
+    /// (`ACAD_FIELD` -> `TEXT` -> a `FIELD` object), or the one it came with from an xref.
     pub fn text_field(&self, entity: Handle) -> Option<TextField> {
+        if let Some(f) = self.xref_fields.texts.get(&entity) {
+            return Some(f.clone());
+        }
         let mut field = self.field_in(self.entities.get(&entity)?.xdict?)?;
         field.loaded = self.text_values.get(&entity).cloned();
         Some(field)
@@ -787,6 +850,9 @@ impl Foreign {
     /// reference's attributes with that tag (the attribute's own handle is new on every save, so
     /// the file's attributes are kept by this identity).
     pub fn attrib_field(&self, insert: Handle, tag: &str, nth: usize) -> Option<TextField> {
+        if let Some(fields) = self.xref_fields.attribs.get(&insert) {
+            return fields.get(&(tag.trim().to_ascii_uppercase(), nth)).cloned();
+        }
         let key = attrib_key(insert, tag, nth);
         let mut field = self.field_in(self.records.get(&key)?.xdict?)?;
         field.loaded = self.attrib_values.get(&key).cloned();
@@ -801,13 +867,13 @@ impl Foreign {
         self.object(text).filter(|o| o.kind.eq_ignore_ascii_case("FIELD"))
     }
 
-    /// Whether any field of the drawing names `CTAB`, so that what a text shows can depend on the
-    /// tab it is drawn on.
+    /// Whether any field of the drawing or its xrefs names `CTAB`, so that what a text shows can
+    /// depend on the tab it is drawn on.
     pub fn has_ctab_fields(&self) -> bool {
         // Asked at every spatial index lookup: worked out once per shape of the objects, and then
         // nothing is copied: the code's bytes (as [`code_of`] joins them, the name may be split
         // between two groups) are searched in place.
-        self.object_index.ctab(&self.objects, || self.scan_ctab_fields())
+        !self.xref_fields.is_empty() || self.object_index.ctab(&self.objects, || self.scan_ctab_fields())
     }
 
     fn scan_ctab_fields(&self) -> bool {

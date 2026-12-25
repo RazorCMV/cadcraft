@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use cadcraft_doc::field::XrefFields;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::doc_path::{self, Refused};
@@ -645,9 +646,17 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             d.table_styles.push(cadcraft_doc::TableStyle { name: n, ..t.clone() });
         }
     }
-    let adopt = |d: &mut Drawing, e: &Entity| {
+    // A CTAB field shows the layout the xref is drawn on, so it comes along; others keep the text
+    // they have.
+    let has_fields = x.foreign.has_ctab_fields();
+    let mut fields = XrefFields::default();
+    let mut adopt = |d: &mut Drawing, e: &Entity| {
+        let copy = d.new_handle();
+        if has_fields {
+            fields.adopt(&x.foreign, e, copy);
+        }
         let mut e = e.clone();
-        e.handle = d.new_handle();
+        e.handle = copy;
         rename_refs(&mut e, &dep);
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.assoc.clear();
@@ -687,6 +696,9 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         let e = adopt(d, e);
         store.push(e);
     }
+    if !fields.is_empty() {
+        Arc::make_mut(&mut d.foreign).xref_fields.extend(fields);
+    }
     let base = x.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let units = u8::try_from(x.header.i64("INSUNITS", 0)).unwrap_or(0);
     if let Some(b) = d.blocks.get_mut(key) {
@@ -708,12 +720,22 @@ fn set_status(d: &mut Drawing, key: &str, status: XrefStatus) {
 /// changes made to them, until it is detached).
 pub(crate) fn clear(d: &mut Drawing, key: &str) {
     let prefix = format!("{key}|");
+    forget_fields(d, |n| n == key || has_prefix(n, &prefix));
     d.blocks.retain(|n, _| !has_prefix(n, &prefix));
     if let Some(b) = d.blocks.get_mut(key)
         && !b.entities.is_empty()
     {
         Arc::make_mut(b).entities = EntityStore::new();
     }
+}
+
+/// Forget the CTAB fields that came with the objects of the blocks `of` names.
+pub(super) fn forget_fields(d: &mut Drawing, of: impl Fn(&str) -> bool) {
+    if d.foreign.xref_fields.is_empty() {
+        return;
+    }
+    let gone = d.blocks.iter().filter(|(n, _)| of(n)).flat_map(|(_, b)| b.entities.iter().map(|e| e.handle));
+    Arc::make_mut(&mut d.foreign).xref_fields.forget(gone);
 }
 
 /// Unload xref `key`: it stays attached but shows nothing until it is reloaded.

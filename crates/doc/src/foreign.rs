@@ -118,6 +118,9 @@ pub struct Foreign {
     /// [`Foreign::text_values`] for attributes, by the key of the attribute's record
     /// ([`crate::field::attrib_key`]). Session data too.
     pub attrib_values: BTreeMap<ForeignKey, String>,
+    /// The CTAB fields of the objects loaded with xrefs ([`crate::field::XrefFields`]). Session
+    /// data too: an xref's objects are not saved with the drawing.
+    pub xref_fields: crate::field::XrefFields,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,

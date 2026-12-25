@@ -333,6 +333,7 @@ mod xclip;
 mod xclip_grips;
 mod xdata_api;
 mod xdata_follows_entity;
+mod xref_field;
 mod xref_images;
 mod zoom_keywords;
 mod zoom_viewport;

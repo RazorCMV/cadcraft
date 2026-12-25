@@ -14,7 +14,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_
 use serde::Serialize;
 use serde_json::Value;
 
-use super::load::{Sym, has_prefix, rename_refs};
+use super::load::{Sym, forget_fields, has_prefix, rename_refs};
 use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
@@ -138,6 +138,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
             }
         }
     }
+    // The field objects stay in the xref's file: the bound texts are plain, as they will be saved.
+    forget_fields(d, |n| n == key || has_prefix(n, &prefix));
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
