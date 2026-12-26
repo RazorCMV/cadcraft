@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{
-    ArrayKind, ArrayParams, Block, Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, ReplacedItem, SourceEdit, entity_bounds,
+    ArrayKind, ArrayParams, Block, BlockBoundsCache, Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, ReplacedItem, SourceEdit,
+    entity_bounds_cached,
 };
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
@@ -183,8 +184,8 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
 
 /// The centre of objects `hs` (world).
 fn centroid(d: &Drawing, hs: &[Handle]) -> Vec2 {
-    let mut cache = cadcraft_doc::BlockBoundsCache::default();
-    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
+    let mut cache = BlockBoundsCache::default();
+    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds_cached(d, e, 0, &mut cache)));
     Some(b.center()).filter(|c| c.is_finite()).unwrap_or_default()
 }
 
@@ -195,6 +196,7 @@ fn item_at(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Option<(u32, u32, u32)
     let mut best: Option<((u32, u32, u32), f64)> = None;
     // Each block's own extents, measured once.
     let mut extents: HashMap<String, (Vec2, Bounds2)> = HashMap::new();
+    let mut cache = BlockBoundsCache::default();
     let block_for = p.block_lookup();
     for it in p.items()? {
         let name = block_for(it.i, it.j, it.level);
@@ -202,7 +204,7 @@ fn item_at(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Option<(u32, u32, u32)
             Some(x) => *x,
             None => {
                 let b = d.block(name)?;
-                let x = (b.base.xy(), b.entities.iter().fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 1))));
+                let x = (b.base.xy(), b.entities.iter().fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds_cached(d, e, 1, &mut cache))));
                 extents.insert(name.to_string(), x);
                 x
             }
@@ -992,7 +994,8 @@ impl Interactive for EditM {
                 let d = s.doc()?;
                 let (ins, blk, p) = array_of(d, h)?;
                 let src = d.block(&p.source).ok_or_else(|| other("The array's source block is missing."))?;
-                let local = src.entities.iter().fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 1)));
+                let mut cache = BlockBoundsCache::default();
+                let local = src.entities.iter().fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds_cached(d, e, 1, &mut cache)));
                 let at = ins.transform(blk.base.xy()).then_before(Mat3::translate(-src.base.xy())).apply(local.center());
                 if at.is_finite() {
                     rebase(s, h, at)?;
