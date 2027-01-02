@@ -440,7 +440,7 @@ impl<'a> Objects<'a> {
         // Handles are compared as numbers: the writer matches them so, whatever their digits.
         let Some(root) = self.root.as_deref().and_then(Handle::parse_hex).and_then(|h| self.dictionaries.get(&h)) else { return };
         let key = crate::dxf_ext::PLOT_SETTINGS_KEY;
-        let Some((_, dictionary)) = dictionary_entries(root).into_iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) else { return };
+        let Some((_, dictionary)) = dictionary_entries(root).find(|(k, _)| k.eq_ignore_ascii_case(key)) else { return };
         let Some(entries) = self.dictionaries.get(&dictionary) else { return };
         let mut taken = std::collections::HashSet::new();
         let mut objects = Vec::new();
@@ -538,23 +538,10 @@ impl<'a> Objects<'a> {
     }
 }
 
-/// A dictionary's entries in order: (key, entry handle), a key (group 3) paired with the next 350
-/// or 360 group (an entry whose handle doesn't parse is left out).
-fn dictionary_entries(tags: &[Tag]) -> Vec<(String, Handle)> {
-    let mut out = Vec::new();
-    let mut name: Option<String> = None;
-    for t in tags {
-        match t.code {
-            3 => name = Some(t.str()),
-            350 | 360 => {
-                if let (Some(n), Some(h)) = (name.take(), Handle::parse_hex(&t.str())) {
-                    out.push((n, h));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+/// A dictionary's entries in order: (key, entry handle).
+fn dictionary_entries(tags: &[Tag]) -> impl Iterator<Item = (String, Handle)> + use<> {
+    let record = craft_dxf::model::Record { kind: "DICTIONARY", tags };
+    craft_dxf::model::Dictionary::read(&record).entries.into_iter().map(|(key, h)| (key, Handle(h)))
 }
 
 /// An object's owner (its first group 330 outside a `102` group), upper case.
